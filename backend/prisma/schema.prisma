@@ -1,0 +1,268 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum DeviceStatus {
+  REGISTERED
+  CONNECTED
+  DISCONNECTED
+}
+
+enum VitalType {
+  HEART_RATE
+  SPO2
+  TEMPERATURE
+  BLOOD_PRESSURE
+}
+
+enum ReadingSource {
+  BLE_DEVICE
+  SIMULATED
+}
+
+enum ContactType {
+  RELATIVE
+  HOSPITAL
+  AMBULANCE
+}
+
+enum AlertType {
+  MANUAL_SOS
+  VITAL_THRESHOLD
+}
+
+enum AlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+  CANCELLED
+}
+
+enum AlertSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+model User {
+  id           String   @id @default(uuid())
+  firebaseUid  String   @unique @map("firebase_uid")
+  email        String   @unique
+  name         String
+  phone        String?
+  avatarUrl    String?  @map("avatar_url")
+  fcmToken     String?  @map("fcm_token")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  patientProfile     PatientProfile?
+  monitoringSessions MonitoringSession[] @relation("MonitorUser")
+  refreshTokens      RefreshToken[]
+
+  @@map("users")
+}
+
+model PatientProfile {
+  id                     String    @id @default(uuid())
+  userId                 String    @unique @map("user_id")
+  dateOfBirth            DateTime? @map("date_of_birth")
+  gender                 String?
+  bloodGroup             String?   @map("blood_group")
+  preferredHospitalName  String?   @map("preferred_hospital_name")
+  preferredHospitalPhone String?   @map("preferred_hospital_phone")
+  preferredHospitalAddr  String?   @map("preferred_hospital_addr")
+  ambulanceServiceName   String?   @map("ambulance_service_name")
+  ambulancePhone         String?   @map("ambulance_phone")
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+
+  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  medicalRecord      MedicalRecord?
+  device             Device?
+  vitalReadings      VitalReading[]
+  monitoringCodes    MonitoringCode[]
+  monitoringSessions MonitoringSession[] @relation("TargetPatient")
+  emergencyContacts  EmergencyContact[]
+  locations          Location[]
+  emergencyAlerts    EmergencyAlert[]
+  ambulanceRequests  AmbulanceRequest[]
+
+  @@map("patient_profiles")
+}
+
+model MedicalRecord {
+  id               String   @id @default(uuid())
+  patientId        String   @unique @map("patient_id")
+  conditions       String[] @default([])
+  currentIllnesses String[] @default([]) @map("current_illnesses")
+  allergies        String[] @default([])
+  medications      String[] @default([])
+  medicalHistory   String?  @map("medical_history")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  patient PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@map("medical_records")
+}
+
+model Device {
+  id               String       @id @default(uuid())
+  patientId        String       @unique @map("patient_id")
+  deviceIdentifier String       @unique @map("device_identifier")
+  deviceName       String       @map("device_name")
+  batteryLevel     Int?         @map("battery_level")
+  status           DeviceStatus @default(REGISTERED)
+  lastSeenAt       DateTime?    @map("last_seen_at")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+
+  patient       PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  vitalReadings VitalReading[]
+
+  @@map("devices")
+}
+
+model VitalReading {
+  id             String        @id @default(uuid())
+  patientId      String        @map("patient_id")
+  deviceId       String?       @map("device_id")
+  type           VitalType
+  value          Float?
+  systolic       Int?
+  diastolic      Int?
+  unit           String
+  source         ReadingSource @default(BLE_DEVICE)
+  idempotencyKey String?       @unique @map("idempotency_key")
+  recordedAt     DateTime      @map("recorded_at")
+  receivedAt     DateTime      @default(now()) @map("received_at")
+
+  patient PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  device  Device?        @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+
+  @@index([patientId, recordedAt])
+  @@map("vital_readings")
+}
+
+model MonitoringCode {
+  id        String    @id @default(uuid())
+  patientId String    @map("patient_id")
+  codeHash  String    @map("code_hash")
+  isActive  Boolean   @default(true) @map("is_active")
+  expiresAt DateTime? @map("expires_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  revokedAt DateTime? @map("revoked_at")
+
+  patient  PatientProfile      @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  sessions MonitoringSession[]
+
+  @@map("monitoring_codes")
+}
+
+model MonitoringSession {
+  id               String    @id @default(uuid())
+  monitoringCodeId String    @map("monitoring_code_id")
+  patientId        String    @map("patient_id")
+  monitorUserId    String    @map("monitor_user_id")
+  isActive         Boolean   @default(true) @map("is_active")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  revokedAt        DateTime? @map("revoked_at")
+
+  monitoringCode MonitoringCode @relation(fields: [monitoringCodeId], references: [id], onDelete: Cascade)
+  patient        PatientProfile @relation("TargetPatient", fields: [patientId], references: [id], onDelete: Cascade)
+  monitorUser    User           @relation("MonitorUser", fields: [monitorUserId], references: [id], onDelete: Cascade)
+
+  // Non-unique index so revoked monitors can re-join with a new code without DB constraint collisions
+  @@index([patientId, monitorUserId])
+  @@map("monitoring_sessions")
+}
+
+model EmergencyContact {
+  id           String      @id @default(uuid())
+  patientId    String      @map("patient_id")
+  type         ContactType @default(RELATIVE)
+  name         String
+  relationship String?
+  phone        String
+  isPrimary    Boolean     @default(false) @map("is_primary")
+  createdAt    DateTime    @default(now()) @map("created_at")
+  updatedAt    DateTime    @updatedAt @map("updated_at")
+
+  patient PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@map("emergency_contacts")
+}
+
+model Location {
+  id         String   @id @default(uuid())
+  patientId  String   @map("patient_id")
+  latitude   Float
+  longitude  Float
+  accuracy   Float?
+  recordedAt DateTime @map("recorded_at")
+  receivedAt DateTime @default(now()) @map("received_at")
+
+  patient PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([patientId, recordedAt])
+  @@map("locations")
+}
+
+model EmergencyAlert {
+  id               String        @id @default(uuid())
+  patientId        String        @map("patient_id")
+  type             AlertType
+  status           AlertStatus   @default(OPEN)
+  severity         AlertSeverity @default(HIGH)
+  triggerMetric    String?       @map("trigger_metric")
+  triggerValue     String?       @map("trigger_value")
+  latitude         Float?
+  longitude        Float?
+  smsRelativesSent Boolean       @default(false) @map("sms_relatives_sent")
+  smsHospitalSent  Boolean       @default(false) @map("sms_hospital_sent")
+  smsAmbulanceSent Boolean       @default(false) @map("sms_ambulance_sent")
+  triggeredAt      DateTime      @default(now()) @map("triggered_at")
+  acknowledgedAt   DateTime?     @map("acknowledged_at")
+  resolvedAt       DateTime?     @map("resolved_at")
+
+  patient           PatientProfile     @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  ambulanceRequests AmbulanceRequest[]
+
+  @@index([patientId, status])
+  @@map("emergency_alerts")
+}
+
+model AmbulanceRequest {
+  id          String   @id @default(uuid())
+  alertId     String?  @map("alert_id")
+  patientId   String   @map("patient_id")
+  latitude    Float
+  longitude   Float
+  status      String   @default("REQUESTED")
+  requestedAt DateTime @default(now()) @map("requested_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  alert   EmergencyAlert? @relation(fields: [alertId], references: [id], onDelete: SetNull)
+  patient PatientProfile  @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@map("ambulance_requests")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid())
+  userId    String    @map("user_id")
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("refresh_tokens")
+}
