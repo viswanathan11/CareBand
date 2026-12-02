@@ -1,0 +1,111 @@
+CareBand - Commands Needed to Install and Run the Application (Windows PowerShell)
+================================================================================
+
+NOTE ABOUT NODE.JS VERSION ON THIS PC:
+The mobile app requires Node >= 22.11.0 (see mobile/package.json).
+System default PATH currently finds Node v20.13.1 first, while Node v22.23.2
+is installed at: C:\Users\Mukesh\AppData\Local\Programs\nodejs-x64
+
+Run this line at the start of any new PowerShell terminal (or move nodejs-x64
+above C:\Program Files (x86)\nodejs\ in Windows Environment Variables):
+
+  $env:PATH = "C:\Users\Mukesh\AppData\Local\Programs\nodejs-x64;" + $env:PATH
+  node -v
+
+
+================================================================================
+1. FIRST-TIME INSTALLATION (ALREADY COMPLETED)
+================================================================================
+
+-- Backend (run inside CareBand\backend) --
+  cd "C:\Users\Mukesh\Bala VitalLink\CareBand\backend"
+  npm install
+  npx prisma generate
+  npx prisma migrate status
+
+  (If applying schema/migrations to a fresh database:)
+  npx prisma migrate dev --name init
+  (or: npm run prisma:push)
+
+-- Frontend / Mobile (run inside CareBand\mobile) --
+  cd "C:\Users\Mukesh\Bala VitalLink\CareBand\mobile"
+  npm install
+
+
+================================================================================
+2. RUN THE APPLICATION (OPEN SEPARATE TERMINALS)
+================================================================================
+
+-- Terminal 1: Start Backend Server (Port 5000) --
+  $env:PATH = "C:\Users\Mukesh\AppData\Local\Programs\nodejs-x64;" + $env:PATH
+  cd "C:\Users\Mukesh\Bala VitalLink\CareBand\backend"
+  npm run dev
+
+  (For production / without watch mode: npm start)
+  Health check URL: http://localhost:5000/health
+
+-- Terminal 2: Start Frontend React Native Metro Bundler (Port 8081) --
+  $env:PATH = "C:\Users\Mukesh\AppData\Local\Programs\nodejs-x64;" + $env:PATH
+  cd "C:\Users\Mukesh\Bala VitalLink\CareBand\mobile"
+  npm start
+
+  Status URL: http://localhost:8081/status
+
+-- Terminal 3: Build & Launch Android App on Emulator / Physical Phone --
+  $env:PATH = "C:\Users\Mukesh\AppData\Local\Programs\nodejs-x64;" + $env:PATH
+  cd "C:\Users\Mukesh\Bala VitalLink\CareBand\mobile"
+  npm run android
+
+  (Equivalent command: npx react-native run-android)
+
+
+================================================================================
+3. ANDROID DEVICE / EMULATOR CONNECTION SETUP (BEFORE `npm run android`)
+================================================================================
+
+1) Required tools missing on this PC (diagnosed via `npx react-native doctor`):
+   - Install Android Studio + Android SDK (Platform 37 / Build-Tools 37.0.0)
+   - Set ANDROID_HOME (e.g. %LOCALAPPDATA%\Android\Sdk) and add platform-tools
+     (adb) to PATH
+   - Install JDK 17 (recommended: 17 <= version <= 20; current system JDK is 24.0.1)
+   - Place Firebase Android config file at:
+       mobile\android\app\google-services.json
+     (required by `com.google.gms.google-services` in mobile\android\app\build.gradle)
+
+2) Connecting the Android app to the local backend (port 5000):
+   Edit mobile\src\services\api\config.ts depending on how you test:
+   - Physical Android phone over Wi-Fi (current PC Wi-Fi IP is 192.168.1.8):
+       API_BASE_URL = 'http://192.168.1.8:5000/api/v1'
+       SOCKET_BASE_URL = 'http://192.168.1.8:5000'
+   - Physical Android phone over USB:
+       Run:
+         adb reverse tcp:5000 tcp:5000
+         adb reverse tcp:8081 tcp:8081
+       And set config.ts to:
+         API_BASE_URL = 'http://localhost:5000/api/v1'
+         SOCKET_BASE_URL = 'http://localhost:5000'
+   - Android Emulator:
+       API_BASE_URL = 'http://10.0.2.2:5000/api/v1'
+       SOCKET_BASE_URL = 'http://10.0.2.2:5000'
+
+
+================================================================================
+4. USEFUL VERIFICATION & TEST COMMANDS
+================================================================================
+
+-- Check backend health --
+  Invoke-WebRequest -Uri "http://localhost:5000/health" -UseBasicParsing
+
+-- Check Metro bundler status --
+  Invoke-WebRequest -Uri "http://localhost:8081/status" -UseBasicParsing
+
+-- Run mobile unit tests & TypeScript typecheck --
+  $env:PATH = "C:\Users\Mukesh\AppData\Local\Programs\nodejs-x64;" + $env:PATH
+  cd "C:\Users\Mukesh\Bala VitalLink\CareBand\mobile"
+  npm test -- --watchAll=false
+  npx tsc --noEmit
+
+-- Check React Native environment diagnostics --
+  $env:PATH = "C:\Users\Mukesh\AppData\Local\Programs\nodejs-x64;" + $env:PATH
+  cd "C:\Users\Mukesh\Bala VitalLink\CareBand\mobile"
+  npx react-native doctor

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   AppState,
@@ -20,12 +20,14 @@ import {
 } from 'react-native-permissions';
 import {
   Activity,
+  AlertTriangle,
   Droplet,
   Heart,
   Hospital,
   Thermometer,
   UserCircle2,
   Users,
+  X,
 } from 'lucide-react-native';
 import {
   BandCodeBanner,
@@ -36,7 +38,8 @@ import {
 } from '../../components';
 import { cardShadow, colors, spacing } from '../../theme';
 import { RootStackParamList } from '../../types/navigation';
-import { useAppContext } from '../../store/AppContext';
+import { BleNotice, useAppContext } from '../../store/AppContext';
+import { getBleAdapterMode } from '../../services/bluetooth/bleAdapter';
 import { locationService } from '../../services/location/locationService';
 
 export const OwnerDashboardScreen: React.FC = () => {
@@ -44,6 +47,7 @@ export const OwnerDashboardScreen: React.FC = () => {
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const {
     bandCode,
+    connectedDevice,
     latestVitals,
     batteryLevel,
     location,
@@ -51,10 +55,119 @@ export const OwnerDashboardScreen: React.FC = () => {
     permissionPrefs,
     setPermissionPref,
     triggerEmergencyAlert,
+    bleNotice,
+    clearBleNotice,
+    lastBlePacketAt,
+    bleConnectedAt,
   } = useAppContext();
   const [locationIssue, setLocationIssue] = useState<
     'permission_denied' | 'gps_disabled' | null
   >(null);
+  const [bannerNotice, setBannerNotice] = useState<BleNotice | null>(null);
+  const shownDisconnectedNoticeRef = useRef(false);
+  const shownStaleNoticeRef = useRef(false);
+  const shownEmptySensorsNoticeRef = useRef(false);
+
+  const showBanner = useCallback(
+    (message: string, severity: 'warning' | 'error' = 'warning') => {
+      setBannerNotice({ id: Date.now(), message, severity });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!bannerNotice) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setBannerNotice(null);
+    }, 10000);
+    return () => clearTimeout(timer);
+  }, [bannerNotice]);
+
+  useEffect(() => {
+    if (bleNotice) {
+      showBanner(bleNotice.message, bleNotice.severity);
+      clearBleNotice();
+    }
+  }, [bleNotice, clearBleNotice, showBanner]);
+
+  useEffect(() => {
+    const isConnected = connectedDevice?.status === 'CONNECTED';
+    if (!isConnected) {
+      shownStaleNoticeRef.current = false;
+      shownEmptySensorsNoticeRef.current = false;
+      if (!shownDisconnectedNoticeRef.current) {
+        shownDisconnectedNoticeRef.current = true;
+        showBanner(
+          'VitalLink device is not connected. Open Settings → Rescan to connect.',
+          'warning',
+        );
+      }
+      return;
+    }
+
+    shownDisconnectedNoticeRef.current = false;
+
+    if (getBleAdapterMode() !== 'HARDWARE') {
+      return;
+    }
+
+    const now = Date.now();
+    if (lastBlePacketAt !== null && now - lastBlePacketAt <= 5000) {
+      shownStaleNoticeRef.current = false;
+      if (
+        latestVitals.heartRate !== null ||
+        latestVitals.spo2 !== null ||
+        latestVitals.temperature !== null
+      ) {
+        shownEmptySensorsNoticeRef.current = false;
+      }
+    }
+
+    const checkStream = () => {
+      const currentNow = Date.now();
+      const refTime = lastBlePacketAt ?? bleConnectedAt ?? currentNow;
+      if (currentNow - refTime > 5000) {
+        if (!shownStaleNoticeRef.current) {
+          shownStaleNoticeRef.current = true;
+          showBanner(
+            'No data received from VitalLink. Check band power or Bluetooth range.',
+            'error',
+          );
+        }
+        return;
+      }
+
+      const hasAnyReading =
+        latestVitals.heartRate !== null ||
+        latestVitals.spo2 !== null ||
+        latestVitals.temperature !== null;
+      if (
+        lastBlePacketAt !== null &&
+        !hasAnyReading &&
+        currentNow - (bleConnectedAt ?? lastBlePacketAt) > 5000 &&
+        !shownEmptySensorsNoticeRef.current
+      ) {
+        shownEmptySensorsNoticeRef.current = true;
+        showBanner(
+          'VitalLink connected — waiting for sensor readings (check wiring or place finger on pulse sensor).',
+          'warning',
+        );
+      }
+    };
+
+    const timer = setInterval(checkStream, 2000);
+    return () => clearInterval(timer);
+  }, [
+    bleConnectedAt,
+    connectedDevice?.status,
+    lastBlePacketAt,
+    latestVitals.heartRate,
+    latestVitals.spo2,
+    latestVitals.temperature,
+    showBanner,
+  ]);
 
   const startLocationTracking = useCallback(() => {
     setLocationIssue(null);
@@ -219,6 +332,32 @@ export const OwnerDashboardScreen: React.FC = () => {
         </TouchableOpacity>
       </View>
 
+      {bannerNotice ? (
+        <View
+          style={[
+            styles.noticeBanner,
+            bannerNotice.severity === 'error'
+              ? styles.noticeBannerError
+              : styles.noticeBannerWarning,
+          ]}>
+          <AlertTriangle
+            size={17}
+            color={
+              bannerNotice.severity === 'error'
+                ? colors.emergency
+                : colors.warning
+            }
+          />
+          <Text style={styles.noticeText}>{bannerNotice.message}</Text>
+          <TouchableOpacity
+            onPress={() => setBannerNotice(null)}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityLabel="Dismiss notification">
+            <X size={16} color={colors.textSecondary} />
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
       <BandCodeBanner code={bandCode} />
 
       <View style={styles.gridRow}>
@@ -354,5 +493,30 @@ const styles = StyleSheet.create({
     fontSize: 14.5,
     fontWeight: '700',
     color: colors.textMain,
+  },
+  noticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm + 2,
+    borderRadius: spacing.cardRadius,
+    borderWidth: 1,
+    marginBottom: spacing.md,
+  },
+  noticeBannerWarning: {
+    backgroundColor: colors.warningTint,
+    borderColor: colors.warning,
+  },
+  noticeBannerError: {
+    backgroundColor: colors.emergencyTint,
+    borderColor: colors.emergency,
+  },
+  noticeText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: colors.textMain,
+    lineHeight: 17,
   },
 });

@@ -1,5 +1,5 @@
 import { io, Socket } from 'socket.io-client';
-import { SOCKET_BASE_URL } from '../api/config';
+import { getActiveSocketBaseUrl } from '../api/client';
 import { tokenStorage } from '../api/tokenStorage';
 import {
   DeviceStatusEvent,
@@ -26,7 +26,7 @@ class SocketClient {
     this.disconnect();
     const token = await tokenStorage.getAccessToken();
 
-    this.socket = io(SOCKET_BASE_URL, {
+    this.socket = io(getActiveSocketBaseUrl(), {
       auth: { token },
       transports: ['websocket'],
       reconnection: true,

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   AppState,
   Easing,
@@ -14,9 +15,11 @@ import {
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { Bluetooth, BluetoothOff, Watch } from 'lucide-react-native';
 import {
+  check,
   checkMultiple,
   openSettings,
   PERMISSIONS,
+  request,
   requestMultiple,
   RESULTS,
 } from 'react-native-permissions';
@@ -27,6 +30,7 @@ import {
   bleAdapter,
   checkBluetoothPoweredOn,
   DiscoveredBleDevice,
+  onBluetoothStateChange,
   setBleAdapterMode,
 } from '../../services/bluetooth/bleAdapter';
 import { carebandApi } from '../../services/api/carebandApi';
@@ -35,12 +39,8 @@ import { useAppContext } from '../../store/AppContext';
 type Props = NativeStackScreenProps<RootStackParamList, 'BluetoothScan'>;
 
 export const BluetoothScanScreen: React.FC<Props> = ({ navigation }) => {
-  const {
-    setConnectedDevice,
-    startBleStream,
-    permissionPrefs,
-    setPermissionPref,
-  } = useAppContext();
+  const { setConnectedDevice, startBleStream, setPermissionPref } =
+    useAppContext();
   const [devices, setDevices] = useState<DiscoveredBleDevice[]>([]);
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [bleStatus, setBleStatus] = useState<
@@ -49,29 +49,35 @@ export const BluetoothScanScreen: React.FC<Props> = ({ navigation }) => {
   const pulseAnim = useRef(new Animated.Value(0)).current;
   const stopScanRef = useRef<(() => void) | null>(null);
 
+  const hasAndroidBlePermissions = useCallback(async (): Promise<boolean> => {
+    if (Platform.OS !== 'android') {
+      return true;
+    }
+    if (Number(Platform.Version) >= 31) {
+      const statuses = await checkMultiple([
+        PERMISSIONS.ANDROID.BLUETOOTH_SCAN,
+        PERMISSIONS.ANDROID.BLUETOOTH_CONNECT,
+      ]);
+      return (
+        statuses[PERMISSIONS.ANDROID.BLUETOOTH_SCAN] === RESULTS.GRANTED &&
+        statuses[PERMISSIONS.ANDROID.BLUETOOTH_CONNECT] === RESULTS.GRANTED
+      );
+    }
+    const locStatus = await check(PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION);
+    return locStatus === RESULTS.GRANTED;
+  }, []);
+
   const startRealScan = useCallback(async () => {
     stopScanRef.current?.();
     stopScanRef.current = null;
     setDevices([]);
 
-    if (!permissionPrefs.bluetooth) {
+    const granted = await hasAndroidBlePermissions();
+    if (!granted) {
       setBleStatus('permission_denied');
       return;
     }
-
-    if (Platform.OS === 'android') {
-      const statuses = await checkMultiple([
-        PERMISSIONS.ANDROID.BLUETOOTH_SCAN,
-        PERMISSIONS.ANDROID.BLUETOOTH_CONNECT,
-      ]);
-      const granted =
-        statuses[PERMISSIONS.ANDROID.BLUETOOTH_SCAN] === RESULTS.GRANTED &&
-        statuses[PERMISSIONS.ANDROID.BLUETOOTH_CONNECT] === RESULTS.GRANTED;
-      if (!granted) {
-        setBleStatus('permission_denied');
-        return;
-      }
-    }
+    setPermissionPref('bluetooth', true);
 
     const poweredOn = await checkBluetoothPoweredOn();
     if (!poweredOn) {
@@ -81,12 +87,27 @@ export const BluetoothScanScreen: React.FC<Props> = ({ navigation }) => {
 
     setBleStatus('scanning');
     setBleAdapterMode('HARDWARE');
-    stopScanRef.current = bleAdapter.scanForDevices(device => {
-      setDevices(prev =>
-        prev.some(d => d.id === device.id) ? prev : [...prev, device],
-      );
-    });
-  }, [permissionPrefs.bluetooth]);
+    stopScanRef.current = bleAdapter.scanForDevices(
+      device => {
+        setDevices(prev => {
+          const idx = prev.findIndex(d => d.id === device.id);
+          const next =
+            idx >= 0
+              ? prev.map((d, i) => (i === idx ? device : d))
+              : [...prev, device];
+          return next.sort((a, b) => {
+            if (Boolean(a.isCareBand) !== Boolean(b.isCareBand)) {
+              return a.isCareBand ? -1 : 1;
+            }
+            return b.rssi - a.rssi;
+          });
+        });
+      },
+      err => {
+        console.warn('[BLE Scan]', err.message);
+      },
+    );
+  }, [hasAndroidBlePermissions, setPermissionPref]);
 
   useEffect(() => {
     const loop = Animated.loop(
@@ -100,6 +121,15 @@ export const BluetoothScanScreen: React.FC<Props> = ({ navigation }) => {
     loop.start();
 
     startRealScan();
+    const unsubBtState = onBluetoothStateChange(poweredOn => {
+      if (!poweredOn) {
+        stopScanRef.current?.();
+        stopScanRef.current = null;
+        setBleStatus('bluetooth_off');
+      } else {
+        startRealScan();
+      }
+    });
     const sub = AppState.addEventListener('change', nextState => {
       if (nextState === 'active') {
         startRealScan();
@@ -108,6 +138,7 @@ export const BluetoothScanScreen: React.FC<Props> = ({ navigation }) => {
 
     return () => {
       loop.stop();
+      unsubBtState();
       sub.remove();
       stopScanRef.current?.();
       stopScanRef.current = null;
@@ -116,19 +147,30 @@ export const BluetoothScanScreen: React.FC<Props> = ({ navigation }) => {
 
   const handleEnableBluetoothOrPermission = async () => {
     if (bleStatus === 'permission_denied' && Platform.OS === 'android') {
-      const res = await requestMultiple([
-        PERMISSIONS.ANDROID.BLUETOOTH_SCAN,
-        PERMISSIONS.ANDROID.BLUETOOTH_CONNECT,
-      ]);
-      const scanStatus = res[PERMISSIONS.ANDROID.BLUETOOTH_SCAN];
-      const connStatus = res[PERMISSIONS.ANDROID.BLUETOOTH_CONNECT];
-      if (scanStatus === RESULTS.GRANTED && connStatus === RESULTS.GRANTED) {
-        setPermissionPref('bluetooth', true);
-      } else if (
-        scanStatus === RESULTS.BLOCKED ||
-        connStatus === RESULTS.BLOCKED
-      ) {
-        await openSettings();
+      if (Number(Platform.Version) >= 31) {
+        const res = await requestMultiple([
+          PERMISSIONS.ANDROID.BLUETOOTH_SCAN,
+          PERMISSIONS.ANDROID.BLUETOOTH_CONNECT,
+        ]);
+        const scanStatus = res[PERMISSIONS.ANDROID.BLUETOOTH_SCAN];
+        const connStatus = res[PERMISSIONS.ANDROID.BLUETOOTH_CONNECT];
+        if (scanStatus === RESULTS.GRANTED && connStatus === RESULTS.GRANTED) {
+          setPermissionPref('bluetooth', true);
+          await startRealScan();
+        } else if (
+          scanStatus === RESULTS.BLOCKED ||
+          connStatus === RESULTS.BLOCKED
+        ) {
+          await openSettings();
+        }
+      } else {
+        const status = await request(PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION);
+        if (status === RESULTS.GRANTED) {
+          setPermissionPref('bluetooth', true);
+          await startRealScan();
+        } else if (status === RESULTS.BLOCKED) {
+          await openSettings();
+        }
       }
       return;
     }
@@ -149,19 +191,28 @@ export const BluetoothScanScreen: React.FC<Props> = ({ navigation }) => {
       try {
         const registered = await carebandApi.registerDevice({
           deviceIdentifier: device.name || device.id,
-          deviceName: device.name || 'CareBand Wearable',
+          deviceName: device.name || 'VitalLink',
           batteryLevel: useDemo ? 87 : undefined,
         });
         setConnectedDevice(registered);
       } catch {
         setConnectedDevice({
           deviceIdentifier: device.name || device.id,
-          deviceName: device.name || 'CareBand Wearable',
+          deviceName: device.name || 'VitalLink',
           batteryLevel: useDemo ? 87 : null,
           status: 'CONNECTED',
         });
       }
       navigation.navigate('PersonalInfo');
+    } catch (err: any) {
+      Alert.alert(
+        'Bluetooth Connection Failed',
+        err?.message ||
+          `Could not connect to ${device.name}. Keep the band powered on and nearby, then try again.`,
+      );
+      if (!useDemo) {
+        startRealScan();
+      }
     } finally {
       setConnectingId(null);
     }
@@ -262,7 +313,8 @@ export const BluetoothScanScreen: React.FC<Props> = ({ navigation }) => {
                   <View style={styles.deviceInfo}>
                     <Text style={styles.deviceName}>{device.name}</Text>
                     <Text style={styles.deviceSub}>
-                      BLE Device · RSSI {device.rssi} dBm
+                      {device.isCareBand ? 'VitalLink Band' : 'BLE Device'} · RSSI{' '}
+                      {device.rssi} dBm
                     </Text>
                   </View>
                   {isConnecting ? (

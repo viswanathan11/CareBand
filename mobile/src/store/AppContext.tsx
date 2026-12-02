@@ -42,6 +42,12 @@ export interface PermissionPreferences {
   sms: boolean;
 }
 
+export interface BleNotice {
+  id: number;
+  message: string;
+  severity: 'warning' | 'error';
+}
+
 interface AppContextValue {
   user: UserProfile | null;
   isDemoMode: boolean;
@@ -85,6 +91,11 @@ interface AppContextValue {
   // BLE stream lifecycle
   startBleStream: (deviceId: string) => Promise<void>;
   stopBleStream: () => Promise<void>;
+  sendBandCommand: (command: string) => Promise<void>;
+  bleNotice: BleNotice | null;
+  clearBleNotice: () => void;
+  lastBlePacketAt: number | null;
+  bleConnectedAt: number | null;
 
   // Monitor mode state
   monitoredCode: string;
@@ -198,7 +209,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [isSocketLive, setIsSocketLive] = useState(false);
 
   const [activeAlert, setActiveAlert] = useState<EmergencyAlert | null>(null);
+  const [bleNotice, setBleNotice] = useState<BleNotice | null>(null);
+  const [lastBlePacketAt, setLastBlePacketAt] = useState<number | null>(null);
+  const [bleConnectedAt, setBleConnectedAt] = useState<number | null>(null);
   const lastThresholdAlertRef = useRef<number>(0);
+  const lastBandSosRef = useRef<number>(0);
+  const lastVitalsUploadRef = useRef<number>(0);
+  const connectedBleDeviceIdRef = useRef<string | null>(null);
+
+  const clearBleNotice = useCallback(() => {
+    setBleNotice(null);
+  }, []);
 
   const hydrateFromBackend = useCallback(
     async (
@@ -496,15 +517,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const handleBlePacket = useCallback(
     async (packet: NormalizedVitalsPacket) => {
+      setLastBlePacketAt(Date.now());
+      if (packet.event === 'SOS') {
+        const now = Date.now();
+        if (now - lastBandSosRef.current > 5000) {
+          lastBandSosRef.current = now;
+          await triggerEmergencyAlert({
+            isManualSos: true,
+            triggerMetric: 'Band SOS Button',
+            triggerValue: 'Pressed on VitalLink',
+          });
+          try {
+            await triggerOfflineSmsFallback('Band SOS Button: Pressed on VitalLink');
+          } catch {
+            // No emergency contacts configured yet
+          }
+        }
+        return;
+      }
+
       const nextVitals: LatestVitals = {
         heartRate: packet.heartRate,
         spo2: packet.spo2,
         temperature: packet.temperature,
-        bloodPressure: packet.bloodPressure ?? {
-          systolic: 120,
-          diastolic: 80,
-          isSimulated: true,
-        },
+        bloodPressure: packet.bloodPressure ?? null,
         recordedAt: packet.recordedAt,
         source: packet.source,
       };
@@ -531,18 +567,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       await tokenStorage.cacheVitals(nextVitals);
 
       const uploadPayload = buildVitalsUploadRequest(packet);
-      try {
-        await carebandApi.uploadVitals(uploadPayload);
-      } catch {
-        // Offline or backend unavailable — check local thresholds for offline SMS fallback
-        const breach = evaluateVitalThresholds(packet);
-        if (breach && Date.now() - lastThresholdAlertRef.current > 60000) {
-          lastThresholdAlertRef.current = Date.now();
-          await triggerEmergencyAlert({
-            triggerMetric: breach.metric,
-            triggerValue: breach.value,
-          });
+      const now = Date.now();
+      const shouldUpload =
+        uploadPayload.readings.length > 0 &&
+        now - lastVitalsUploadRef.current >= 3000;
+
+      if (shouldUpload) {
+        lastVitalsUploadRef.current = now;
+        try {
+          await carebandApi.uploadVitals(uploadPayload);
+        } catch {
+          // Offline or backend unavailable — check local thresholds below
+        }
+      }
+
+      const breach = evaluateVitalThresholds(packet);
+      if (breach && Date.now() - lastThresholdAlertRef.current > 60000) {
+        lastThresholdAlertRef.current = Date.now();
+        bleAdapter.sendCommand('VIBRATE').catch(() => {
+          // Ignore write failure if device disconnected
+        });
+        await triggerEmergencyAlert({
+          triggerMetric: breach.metric,
+          triggerValue: breach.value,
+        });
+        try {
           await triggerOfflineSmsFallback(breach.label);
+        } catch {
+          // No emergency contacts configured yet
         }
       }
     },
@@ -551,26 +603,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const startBleStream = useCallback(
     async (deviceId: string) => {
+      connectedBleDeviceIdRef.current = deviceId;
+      setBleNotice(null);
+      setLastBlePacketAt(null);
       await bleAdapter.connectAndSubscribe(
         deviceId,
         packet => {
           handleBlePacket(packet);
         },
         () => {
+          connectedBleDeviceIdRef.current = null;
+          setBleConnectedAt(null);
           setConnectedDevice(prev =>
             prev ? { ...prev, status: 'DISCONNECTED' } : null,
           );
+          setBleNotice({
+            id: Date.now(),
+            message:
+              'VitalLink disconnected. Open Settings → Rescan to reconnect.',
+            severity: 'error',
+          });
+        },
+        err => {
+          setBleNotice({
+            id: Date.now(),
+            message: `Bluetooth issue: ${err.message}`,
+            severity: 'error',
+          });
         },
       );
+      setBleConnectedAt(Date.now());
     },
     [handleBlePacket],
   );
 
   const stopBleStream = useCallback(async () => {
-    if (connectedDevice?.deviceIdentifier) {
-      await bleAdapter.disconnect(connectedDevice.deviceIdentifier);
+    const targetId =
+      connectedBleDeviceIdRef.current || connectedDevice?.deviceIdentifier;
+    connectedBleDeviceIdRef.current = null;
+    setBleConnectedAt(null);
+    if (targetId) {
+      await bleAdapter.disconnect(targetId);
     }
   }, [connectedDevice]);
+
+  const sendBandCommand = useCallback(async (command: string) => {
+    await bleAdapter.sendCommand(command);
+  }, []);
 
   const startMonitoringSession = useCallback(
     async ({ code, patientUserId }: { code: string; patientUserId: string }) => {
@@ -683,9 +762,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const signOut = useCallback(() => {
+    stopBleStream().catch(() => {
+      // Ignore disconnect error on sign-out
+    });
     socketClient.disconnect();
     setUser(null);
-  }, []);
+  }, [stopBleStream]);
 
   useEffect(() => {
     return () => {
@@ -721,6 +803,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         setMonitoringSessions,
         startBleStream,
         stopBleStream,
+        sendBandCommand,
+        bleNotice,
+        clearBleNotice,
+        lastBlePacketAt,
+        bleConnectedAt,
         monitoredCode,
         monitoredPatientId,
         monitoredVitals,

@@ -59,15 +59,25 @@ export const PermissionScreen: React.FC<Props> = ({ navigation }) => {
       return;
     }
     try {
-      const statuses = await checkMultiple([
-        PERMISSIONS.ANDROID.BLUETOOTH_SCAN,
-        PERMISSIONS.ANDROID.BLUETOOTH_CONNECT,
-        PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION,
-        PERMISSIONS.ANDROID.SEND_SMS,
-      ]);
-      const btGranted =
-        statuses[PERMISSIONS.ANDROID.BLUETOOTH_SCAN] === RESULTS.GRANTED &&
-        statuses[PERMISSIONS.ANDROID.BLUETOOTH_CONNECT] === RESULTS.GRANTED;
+      const isAndroid12Plus = Number(Platform.Version) >= 31;
+      const statuses = await checkMultiple(
+        isAndroid12Plus
+          ? [
+              PERMISSIONS.ANDROID.BLUETOOTH_SCAN,
+              PERMISSIONS.ANDROID.BLUETOOTH_CONNECT,
+              PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION,
+              PERMISSIONS.ANDROID.SEND_SMS,
+            ]
+          : [
+              PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION,
+              PERMISSIONS.ANDROID.SEND_SMS,
+            ],
+      );
+      const btGranted = isAndroid12Plus
+        ? statuses[PERMISSIONS.ANDROID.BLUETOOTH_SCAN] === RESULTS.GRANTED &&
+          statuses[PERMISSIONS.ANDROID.BLUETOOTH_CONNECT] === RESULTS.GRANTED
+        : statuses[PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION] ===
+          RESULTS.GRANTED;
       const locGranted =
         statuses[PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION] === RESULTS.GRANTED;
       const smsGranted =
@@ -117,16 +127,28 @@ export const PermissionScreen: React.FC<Props> = ({ navigation }) => {
       setPermissionPref('bluetooth', true);
       return;
     }
-    const res = await requestMultiple([
-      PERMISSIONS.ANDROID.BLUETOOTH_SCAN,
-      PERMISSIONS.ANDROID.BLUETOOTH_CONNECT,
-    ]);
-    const scanStatus = res[PERMISSIONS.ANDROID.BLUETOOTH_SCAN];
-    const connStatus = res[PERMISSIONS.ANDROID.BLUETOOTH_CONNECT];
-    if (scanStatus === RESULTS.GRANTED && connStatus === RESULTS.GRANTED) {
-      setPermissionPref('bluetooth', true);
-    } else if (scanStatus === RESULTS.BLOCKED || connStatus === RESULTS.BLOCKED) {
-      promptOpenSettings('Bluetooth');
+    if (Number(Platform.Version) >= 31) {
+      const res = await requestMultiple([
+        PERMISSIONS.ANDROID.BLUETOOTH_SCAN,
+        PERMISSIONS.ANDROID.BLUETOOTH_CONNECT,
+      ]);
+      const scanStatus = res[PERMISSIONS.ANDROID.BLUETOOTH_SCAN];
+      const connStatus = res[PERMISSIONS.ANDROID.BLUETOOTH_CONNECT];
+      if (scanStatus === RESULTS.GRANTED && connStatus === RESULTS.GRANTED) {
+        setPermissionPref('bluetooth', true);
+      } else if (
+        scanStatus === RESULTS.BLOCKED ||
+        connStatus === RESULTS.BLOCKED
+      ) {
+        promptOpenSettings('Bluetooth');
+      }
+    } else {
+      const status = await request(PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION);
+      if (status === RESULTS.GRANTED) {
+        setPermissionPref('bluetooth', true);
+      } else if (status === RESULTS.BLOCKED) {
+        promptOpenSettings('Location (required for Bluetooth)');
+      }
     }
     await syncPermissions();
   };
