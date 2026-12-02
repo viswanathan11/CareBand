@@ -110,10 +110,10 @@ export const SettingsScreen: React.FC = () => {
             </View>
             <View>
               <Text style={styles.cardTitle}>
-                {connectedDevice?.deviceName || 'CareBand_4F2A'}
+                {connectedDevice?.deviceName || 'No watch paired'}
               </Text>
               <Text style={styles.cardSub}>
-                Status: {connectedDevice?.status || 'CONNECTED'}
+                Status: {connectedDevice?.status || 'DISCONNECTED'}
               </Text>
             </View>
           </View>

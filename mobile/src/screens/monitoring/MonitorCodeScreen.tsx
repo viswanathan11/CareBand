@@ -35,6 +35,7 @@ export const MonitorCodeScreen: React.FC<Props> = ({ navigation }) => {
       await startMonitoringSession({
         code,
         patientUserId: session.patientUserId || session.patientId,
+        patientName: session.patientName,
       });
       navigation.navigate('MonitorTabs');
     } catch (err: any) {

@@ -34,7 +34,7 @@ class SocketClient {
     });
 
     this.socket.on('connect', () => {
-      this.socket?.emit('join:patient', { patientUserId });
+      this.socket?.emit('room:join', { patientUserId });
       listeners.onConnect?.();
     });
 

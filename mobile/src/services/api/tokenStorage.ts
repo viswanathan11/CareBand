@@ -6,6 +6,8 @@ const KEYS = {
   REFRESH_TOKEN: 'careband_refresh_token',
   OFFLINE_ALERTS: 'careband_offline_alerts',
   CACHED_VITALS: 'careband_cached_vitals',
+  WATCH_OWNER_USER_ID: 'careband_watch_owner_user_id',
+  BAND_CODE: 'careband_active_band_code',
 };
 
 export const tokenStorage = {
@@ -29,6 +31,23 @@ export const tokenStorage = {
       AsyncStorage.removeItem(KEYS.ACCESS_TOKEN),
       AsyncStorage.removeItem(KEYS.REFRESH_TOKEN),
     ]);
+  },
+
+  async setWatchOwnerSetupDone(userId: string): Promise<void> {
+    await AsyncStorage.setItem(KEYS.WATCH_OWNER_USER_ID, userId);
+  },
+
+  async isWatchOwnerSetupDone(userId: string): Promise<boolean> {
+    const savedId = await AsyncStorage.getItem(KEYS.WATCH_OWNER_USER_ID);
+    return savedId === userId;
+  },
+
+  async setBandCode(code: string): Promise<void> {
+    await AsyncStorage.setItem(KEYS.BAND_CODE, code);
+  },
+
+  async getBandCode(): Promise<string | null> {
+    return AsyncStorage.getItem(KEYS.BAND_CODE);
   },
 
   async cacheVitals(vitals: LatestVitals): Promise<void> {

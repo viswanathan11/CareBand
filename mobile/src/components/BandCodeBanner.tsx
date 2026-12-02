@@ -1,5 +1,13 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  Clipboard,
+  Platform,
+  StyleSheet,
+  Text,
+  ToastAndroid,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { Check, Copy } from 'lucide-react-native';
 import { colors, radii, spacing, typography } from '../theme';
 
@@ -13,10 +21,19 @@ export const BandCodeBanner: React.FC<BandCodeBannerProps> = ({
   onCopy,
 }) => {
   const [copied, setCopied] = useState(false);
+  const safeCode =
+    typeof code === 'string' && code.trim().length > 0 ? code.trim() : '-----';
 
   const handleCopy = () => {
+    if (safeCode === '-----') {
+      return;
+    }
+    Clipboard.setString(safeCode);
+    if (Platform.OS === 'android') {
+      ToastAndroid.show(`Band code ${safeCode} copied`, ToastAndroid.SHORT);
+    }
     setCopied(true);
-    onCopy?.(code);
+    onCopy?.(safeCode);
     setTimeout(() => setCopied(false), 1800);
   };
 
@@ -27,7 +44,7 @@ export const BandCodeBanner: React.FC<BandCodeBannerProps> = ({
       style={styles.banner}>
       <Text style={styles.label}>Your Band Code</Text>
       <View style={styles.rightRow}>
-        <Text style={styles.code}>{code}</Text>
+        <Text style={styles.code}>{safeCode}</Text>
         <View style={styles.copyIcon}>
           {copied ? (
             <Check size={17} color={colors.success} />

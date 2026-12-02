@@ -100,6 +100,7 @@ interface AppContextValue {
   // Monitor mode state
   monitoredCode: string;
   monitoredPatientId: string | null;
+  monitoredPatientName: string | null;
   monitoredVitals: LatestVitals;
   monitoredBattery: number | null;
   monitoredLocation: LocationPoint | null;
@@ -108,6 +109,7 @@ interface AppContextValue {
   startMonitoringSession: (params: {
     code: string;
     patientUserId: string;
+    patientName?: string;
   }) => Promise<void>;
   stopMonitoringSession: () => void;
 
@@ -160,7 +162,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [connectedDevice, setConnectedDevice] = useState<DeviceInfo | null>(
     null,
   );
-  const [bandCode, setBandCode] = useState('');
+  const [bandCode, setBandCodeState] = useState('');
+
+  const setBandCode = useCallback((code: string) => {
+    const safe = typeof code === 'string' ? code : '';
+    setBandCodeState(safe);
+    if (safe) {
+      tokenStorage.setBandCode(safe).catch(() => {});
+    }
+  }, []);
 
   const [personalProfile, setPersonalProfile] = useState<PatientProfile>({
     fullName: '',
@@ -200,6 +210,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [monitoredPatientId, setMonitoredPatientId] = useState<string | null>(
     null,
   );
+  const [monitoredPatientName, setMonitoredPatientName] = useState<
+    string | null
+  >(null);
   const [monitoredVitals, setMonitoredVitals] =
     useState<LatestVitals>(EMPTY_VITALS);
   const [monitoredBattery, setMonitoredBattery] = useState<number | null>(null);
@@ -249,8 +262,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const meUser: UserProfile = payload.user || payload;
       const pp: PatientProfile | null =
         payload.patientProfile || meUser.patientProfile || null;
+      const rawCode =
+        payload.activeMonitoringCode ?? meUser.activeBandCode ?? null;
       const activeCode: string | null =
-        payload.activeMonitoringCode || meUser.activeBandCode || null;
+        typeof rawCode === 'string'
+          ? rawCode
+          : typeof rawCode?.code === 'string'
+          ? rawCode.code
+          : null;
 
       let formattedDob = '';
       if (pp?.dateOfBirth) {
@@ -293,6 +312,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       });
       if (activeCode) {
         setBandCode(activeCode);
+      } else {
+        const cachedCode = await tokenStorage.getBandCode();
+        if (cachedCode) {
+          setBandCodeState(cachedCode);
+        }
       }
     }
 
@@ -311,7 +335,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     if (deviceRes.status === 'fulfilled' && deviceRes.value) {
-      setConnectedDevice(deviceRes.value);
+      setConnectedDevice(prev =>
+        prev?.status === 'CONNECTED'
+          ? prev
+          : { ...deviceRes.value, status: 'DISCONNECTED' },
+      );
       if (deviceRes.value.batteryLevel !== null) {
         setBatteryLevel(deviceRes.value.batteryLevel);
       }
@@ -652,45 +680,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const startMonitoringSession = useCallback(
-    async ({ code, patientUserId }: { code: string; patientUserId: string }) => {
+    async ({
+      code,
+      patientUserId,
+      patientName,
+    }: {
+      code: string;
+      patientUserId: string;
+      patientName?: string;
+    }) => {
       setMonitoredCode(code);
       setMonitoredPatientId(patientUserId);
+      setMonitoredPatientName(patientName || null);
       setIsSocketLive(true);
 
       try {
-        const [vitalsList, latestLoc, alerts] = await Promise.all([
+        const [vitalsRes, latestLoc, alertsRes] = await Promise.all([
           carebandApi.getLatestVitals(patientUserId),
           carebandApi.getLatestLocation(patientUserId),
           carebandApi.getAlertHistory(),
         ]);
 
-        if (Array.isArray(vitalsList) && vitalsList.length > 0) {
-          const hr = vitalsList.find(r => r.type === 'HEART_RATE')?.value ?? 78;
-          const spo2 = vitalsList.find(r => r.type === 'SPO2')?.value ?? 98;
-          const temp =
-            vitalsList.find(r => r.type === 'TEMPERATURE')?.value ?? 36.6;
-          const bp = vitalsList.find(r => r.type === 'BLOOD_PRESSURE');
+        const rawVitals = vitalsRes as any;
+        if (rawVitals?.latest && typeof rawVitals.latest === 'object') {
+          const latestMap = rawVitals.latest;
+          const hr = latestMap.HEART_RATE?.value ?? null;
+          const spo2 = latestMap.SPO2?.value ?? null;
+          const temp = latestMap.TEMPERATURE?.value ?? null;
+          const bp = latestMap.BLOOD_PRESSURE;
           setMonitoredVitals({
-            heartRate: hr ?? 78,
-            spo2: spo2 ?? 98,
-            temperature: temp ?? 36.6,
-            bloodPressure: {
-              systolic: bp?.systolic ?? 120,
-              diastolic: bp?.diastolic ?? 80,
-              isSimulated: true,
-            },
+            heartRate: hr,
+            spo2,
+            temperature: temp,
+            bloodPressure: bp
+              ? {
+                  systolic: bp.systolic ?? 120,
+                  diastolic: bp.diastolic ?? 80,
+                  isSimulated: true,
+                }
+              : null,
+            recordedAt:
+              latestMap.HEART_RATE?.recordedAt ||
+              latestMap.SPO2?.recordedAt ||
+              new Date().toISOString(),
+            source: latestMap.HEART_RATE?.source || 'BLE_DEVICE',
+          });
+        } else if (Array.isArray(rawVitals) && rawVitals.length > 0) {
+          const hr =
+            rawVitals.find((r: any) => r.type === 'HEART_RATE')?.value ?? null;
+          const spo2 =
+            rawVitals.find((r: any) => r.type === 'SPO2')?.value ?? null;
+          const temp =
+            rawVitals.find((r: any) => r.type === 'TEMPERATURE')?.value ?? null;
+          const bp = rawVitals.find((r: any) => r.type === 'BLOOD_PRESSURE');
+          setMonitoredVitals({
+            heartRate: hr,
+            spo2,
+            temperature: temp,
+            bloodPressure: bp
+              ? {
+                  systolic: bp.systolic ?? 120,
+                  diastolic: bp.diastolic ?? 80,
+                  isSimulated: true,
+                }
+              : null,
             recordedAt: new Date().toISOString(),
             source: 'BLE_DEVICE',
           });
         }
-        if (latestLoc) {
+        if (latestLoc && typeof latestLoc.latitude === 'number') {
           setMonitoredLocation(latestLoc);
         }
-        if (Array.isArray(alerts)) {
-          setMonitoredAlerts(alerts);
+        const alertsList = Array.isArray(alertsRes)
+          ? alertsRes
+          : (alertsRes as any)?.alerts;
+        if (Array.isArray(alertsList)) {
+          setMonitoredAlerts(alertsList);
         }
       } catch {
-        // Keep demo telemetry visible when testing UI offline
+        // Ignore initial fetch errors; live socket will update when data arrives
       }
 
       await socketClient.connect(patientUserId, {
@@ -759,6 +827,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     socketClient.disconnect();
     setIsSocketLive(false);
     setMonitoredPatientId(null);
+    setMonitoredPatientName(null);
   }, []);
 
   const signOut = useCallback(() => {
@@ -810,6 +879,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         bleConnectedAt,
         monitoredCode,
         monitoredPatientId,
+        monitoredPatientName,
         monitoredVitals,
         monitoredBattery,
         monitoredLocation,

@@ -34,12 +34,13 @@ import {
   setBleAdapterMode,
 } from '../../services/bluetooth/bleAdapter';
 import { carebandApi } from '../../services/api/carebandApi';
+import { tokenStorage } from '../../services/api/tokenStorage';
 import { useAppContext } from '../../store/AppContext';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'BluetoothScan'>;
 
 export const BluetoothScanScreen: React.FC<Props> = ({ navigation }) => {
-  const { setConnectedDevice, startBleStream, setPermissionPref } =
+  const { user, setConnectedDevice, startBleStream, setPermissionPref } =
     useAppContext();
   const [devices, setDevices] = useState<DiscoveredBleDevice[]>([]);
   const [connectingId, setConnectingId] = useState<string | null>(null);
@@ -202,6 +203,9 @@ export const BluetoothScanScreen: React.FC<Props> = ({ navigation }) => {
           batteryLevel: useDemo ? 87 : null,
           status: 'CONNECTED',
         });
+      }
+      if (user?.id) {
+        await tokenStorage.setWatchOwnerSetupDone(user.id);
       }
       navigation.navigate('PersonalInfo');
     } catch (err: any) {

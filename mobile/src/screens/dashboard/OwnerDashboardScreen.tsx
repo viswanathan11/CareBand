@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   AppState,
   Linking,
   Platform,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -24,9 +26,11 @@ import {
   Droplet,
   Heart,
   Hospital,
+  RefreshCw,
   Thermometer,
   UserCircle2,
   Users,
+  Watch,
   X,
 } from 'lucide-react-native';
 import {
@@ -39,7 +43,11 @@ import {
 import { cardShadow, colors, spacing } from '../../theme';
 import { RootStackParamList } from '../../types/navigation';
 import { BleNotice, useAppContext } from '../../store/AppContext';
-import { getBleAdapterMode } from '../../services/bluetooth/bleAdapter';
+import {
+  getBleAdapterMode,
+  setBleAdapterMode,
+} from '../../services/bluetooth/bleAdapter';
+import { carebandApi } from '../../services/api/carebandApi';
 import { locationService } from '../../services/location/locationService';
 
 export const OwnerDashboardScreen: React.FC = () => {
@@ -48,6 +56,9 @@ export const OwnerDashboardScreen: React.FC = () => {
   const {
     bandCode,
     connectedDevice,
+    setConnectedDevice,
+    startBleStream,
+    startMonitoringSession,
     latestVitals,
     batteryLevel,
     location,
@@ -60,6 +71,9 @@ export const OwnerDashboardScreen: React.FC = () => {
     lastBlePacketAt,
     bleConnectedAt,
   } = useAppContext();
+  const [reconnecting, setReconnecting] = useState(false);
+  const [monitorInputCode, setMonitorInputCode] = useState('');
+  const [verifyingCode, setVerifyingCode] = useState(false);
   const [locationIssue, setLocationIssue] = useState<
     'permission_denied' | 'gps_disabled' | null
   >(null);
@@ -311,6 +325,72 @@ export const OwnerDashboardScreen: React.FC = () => {
     navigation.navigate('EmergencyAlert', { alertId: alert.id });
   };
 
+  const isWatchConnected = connectedDevice?.status === 'CONNECTED';
+
+  const handleReconnectWatch = async () => {
+    if (!connectedDevice?.deviceIdentifier) {
+      navigation.navigate('BluetoothScan');
+      return;
+    }
+    setReconnecting(true);
+    try {
+      const isDemoDevice =
+        connectedDevice.deviceIdentifier.includes('CareBand_4F2A') ||
+        connectedDevice.deviceName?.includes('(Demo)');
+      setBleAdapterMode(isDemoDevice ? 'MOCK' : 'HARDWARE');
+      await startBleStream(connectedDevice.deviceIdentifier);
+      setConnectedDevice({ ...connectedDevice, status: 'CONNECTED' });
+      try {
+        await carebandApi.updateDeviceStatus({ status: 'CONNECTED' });
+      } catch {
+        // Offline fallback
+      }
+    } catch {
+      Alert.alert(
+        'Reconnect Failed',
+        'Could not reconnect to your watch. Would you like to scan for nearby devices?',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Scan Devices',
+            onPress: () => navigation.navigate('BluetoothScan'),
+          },
+        ],
+      );
+    } finally {
+      setReconnecting(false);
+    }
+  };
+
+  const handleMonitorFromDashboard = async () => {
+    const cleaned = monitorInputCode.replace(/[^0-9]/g, '');
+    if (cleaned.length !== 5) {
+      Alert.alert(
+        'Invalid Code',
+        'Please enter the complete 5-digit CareBand code to monitor someone.',
+      );
+      return;
+    }
+    setVerifyingCode(true);
+    try {
+      const session = await carebandApi.verifyMonitoringCode(cleaned);
+      await startMonitoringSession({
+        code: cleaned,
+        patientUserId: session.patientUserId || session.patientId,
+        patientName: session.patientName,
+      });
+      setMonitorInputCode('');
+      navigation.navigate('MonitorTabs');
+    } catch (err: any) {
+      const msg =
+        err?.response?.data?.error?.message ||
+        'Could not verify this 5-digit CareBand code. Check the code and try again.';
+      Alert.alert('Verification Failed', msg);
+    } finally {
+      setVerifyingCode(false);
+    }
+  };
+
   const bpValue = latestVitals.bloodPressure
     ? `${latestVitals.bloodPressure.systolic} / ${latestVitals.bloodPressure.diastolic}`
     : '-- / --';
@@ -357,6 +437,60 @@ export const OwnerDashboardScreen: React.FC = () => {
           </TouchableOpacity>
         </View>
       ) : null}
+
+      <View style={styles.watchStatusCard}>
+        <View style={styles.watchStatusLeft}>
+          <View
+            style={[
+              styles.watchIconWrap,
+              !isWatchConnected && styles.watchIconWrapOff,
+            ]}>
+            <Watch
+              size={18}
+              color={isWatchConnected ? colors.primary : colors.emergency}
+            />
+          </View>
+          <View>
+            <View style={styles.watchStatusRow}>
+              <View
+                style={[
+                  styles.statusDot,
+                  isWatchConnected
+                    ? styles.statusDotConnected
+                    : styles.statusDotDisconnected,
+                ]}
+              />
+              <Text
+                style={[
+                  styles.watchStatusLabel,
+                  !isWatchConnected && styles.watchStatusLabelOff,
+                ]}>
+                {isWatchConnected ? 'Watch Connected' : 'Watch Disconnected'}
+              </Text>
+            </View>
+            <Text style={styles.watchNameText}>
+              {connectedDevice?.deviceName || 'No watch paired'}
+            </Text>
+          </View>
+        </View>
+
+        {!isWatchConnected ? (
+          <TouchableOpacity
+            style={styles.reconnectBtn}
+            onPress={handleReconnectWatch}
+            disabled={reconnecting}
+            activeOpacity={0.85}>
+            {reconnecting ? (
+              <ActivityIndicator size="small" color={colors.white} />
+            ) : (
+              <>
+                <RefreshCw size={14} color={colors.white} />
+                <Text style={styles.reconnectBtnText}>Reconnect</Text>
+              </>
+            )}
+          </TouchableOpacity>
+        ) : null}
+      </View>
 
       <BandCodeBanner code={bandCode} />
 
@@ -436,6 +570,38 @@ export const OwnerDashboardScreen: React.FC = () => {
           <Users size={19} color={colors.primaryDark} />
           <Text style={styles.actionText}>Contacts</Text>
         </TouchableOpacity>
+      </View>
+
+      <View style={styles.monitorCard}>
+        <Text style={styles.monitorTitle}>Monitor Someone</Text>
+        <Text style={styles.monitorSub}>
+          Enter a 5-digit CareBand code to view their live vitals and location
+        </Text>
+        <View style={styles.monitorInputRow}>
+          <TextInput
+            style={styles.monitorInput}
+            value={monitorInputCode}
+            onChangeText={t => setMonitorInputCode(t.replace(/[^0-9]/g, '').slice(0, 5))}
+            placeholder="5-digit code"
+            placeholderTextColor={colors.textSecondary}
+            keyboardType="number-pad"
+            maxLength={5}
+          />
+          <TouchableOpacity
+            style={[
+              styles.monitorBtn,
+              verifyingCode && styles.monitorBtnDisabled,
+            ]}
+            onPress={handleMonitorFromDashboard}
+            disabled={verifyingCode}
+            activeOpacity={0.85}>
+            {verifyingCode ? (
+              <ActivityIndicator size="small" color={colors.white} />
+            ) : (
+              <Text style={styles.monitorBtnText}>Monitor</Text>
+            )}
+          </TouchableOpacity>
+        </View>
       </View>
     </ScreenContainer>
   );
@@ -518,5 +684,133 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.textMain,
     lineHeight: 17,
+  },
+  watchStatusCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.card,
+    borderRadius: spacing.cardRadius,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm + 4,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginBottom: spacing.md,
+    ...cardShadow,
+  },
+  watchStatusLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm + 2,
+    flex: 1,
+  },
+  watchIconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: colors.secondaryBackground,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  watchIconWrapOff: {
+    backgroundColor: colors.emergencyTint,
+  },
+  watchStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  statusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  statusDotConnected: {
+    backgroundColor: colors.success,
+  },
+  statusDotDisconnected: {
+    backgroundColor: colors.emergency,
+  },
+  watchStatusLabel: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.textMain,
+  },
+  watchStatusLabelOff: {
+    color: colors.emergency,
+  },
+  watchNameText: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    marginTop: 1,
+  },
+  reconnectBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.primary,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 4,
+    borderRadius: 10,
+  },
+  reconnectBtnText: {
+    color: colors.white,
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  monitorCard: {
+    backgroundColor: colors.card,
+    borderRadius: spacing.cardRadius,
+    padding: spacing.md + 2,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginTop: spacing.md,
+    marginBottom: spacing.lg,
+    ...cardShadow,
+  },
+  monitorTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.textMain,
+  },
+  monitorSub: {
+    fontSize: 12.5,
+    color: colors.textSecondary,
+    marginTop: 2,
+    marginBottom: spacing.sm + 4,
+  },
+  monitorInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  monitorInput: {
+    flex: 1,
+    backgroundColor: colors.background,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 10,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm + 2,
+    fontSize: 15,
+    fontWeight: '600',
+    letterSpacing: 3,
+    color: colors.textMain,
+  },
+  monitorBtn: {
+    backgroundColor: colors.primary,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm + 4,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  monitorBtnDisabled: {
+    opacity: 0.7,
+  },
+  monitorBtnText: {
+    color: colors.white,
+    fontSize: 14,
+    fontWeight: '700',
   },
 });

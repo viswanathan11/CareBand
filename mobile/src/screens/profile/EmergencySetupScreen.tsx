@@ -24,12 +24,14 @@ import {
 import { cardShadow, colors, spacing } from '../../theme';
 import { RootStackParamList } from '../../types/navigation';
 import { carebandApi } from '../../services/api/carebandApi';
+import { tokenStorage } from '../../services/api/tokenStorage';
 import { useAppContext } from '../../store/AppContext';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'EmergencySetup'>;
 
 export const EmergencySetupScreen: React.FC<Props> = ({ navigation }) => {
   const {
+    user,
     personalProfile,
     setPersonalProfile,
     emergencyContacts,
@@ -123,6 +125,9 @@ export const EmergencySetupScreen: React.FC<Props> = ({ navigation }) => {
     } catch {
       // Keep generated demo 5-digit code (43721) when offline
     } finally {
+      if (user?.id) {
+        await tokenStorage.setWatchOwnerSetupDone(user.id);
+      }
       setSaving(false);
       navigation.reset({
         index: 0,

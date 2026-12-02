@@ -24,6 +24,7 @@ export const MonitorDashboardScreen: React.FC = () => {
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const {
     monitoredCode,
+    monitoredPatientName,
     monitoredVitals,
     monitoredBattery,
     monitoredLocation,
@@ -50,7 +51,12 @@ export const MonitorDashboardScreen: React.FC = () => {
           <ChevronLeft size={24} color={colors.textMain} />
         </TouchableOpacity>
 
-        <Text style={styles.headerTitle}>Monitoring: {monitoredCode}</Text>
+        <View style={styles.headerCenter}>
+          <Text style={styles.headerTitle} numberOfLines={1}>
+            {monitoredPatientName || 'Monitored Patient'}
+          </Text>
+          <Text style={styles.headerSub}>Band Code: {monitoredCode}</Text>
+        </View>
 
         <View
           style={[
@@ -140,10 +146,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  headerCenter: {
+    flex: 1,
+    alignItems: 'center',
+    paddingHorizontal: spacing.xs,
+  },
   headerTitle: {
     fontSize: 18,
     fontWeight: '700',
     color: colors.textMain,
+  },
+  headerSub: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    marginTop: 1,
   },
   livePill: {
     flexDirection: 'row',

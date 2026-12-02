@@ -97,12 +97,17 @@ export const carebandApi = {
 
   async verifyMonitoringCode(code: string) {
     const res = await apiClient.post('/monitoring/verify', { code });
-    return unwrap<{
-      sessionId: string;
-      patientId: string;
-      patientUserId: string;
-      patientName?: string;
-    }>(res);
+    const data = unwrap<any>(res);
+    return {
+      sessionId: data?.session?.id || data?.sessionId || '',
+      patientId: data?.patient?.id || data?.patientId || '',
+      patientUserId:
+        data?.patient?.userId ||
+        data?.patient?.user?.id ||
+        data?.patientUserId ||
+        '',
+      patientName: data?.patient?.user?.name || data?.patientName,
+    };
   },
 
   async getActiveMonitoringSessions() {
@@ -161,7 +166,8 @@ export const carebandApi = {
 
   async getLatestLocation(userId: string) {
     const res = await apiClient.get(`/location/${userId}`);
-    return unwrap<LocationPoint>(res);
+    const data = unwrap<any>(res);
+    return (data?.location !== undefined ? data.location : data) as LocationPoint | null;
   },
 
   async getLocationHistory(userId: string) {

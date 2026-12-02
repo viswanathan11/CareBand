@@ -20,24 +20,84 @@ import {
   signInDemoFallback,
   signInWithGoogle,
 } from '../../services/auth/googleAuth';
+import { carebandApi } from '../../services/api/carebandApi';
+import { tokenStorage } from '../../services/api/tokenStorage';
 import { useAppContext } from '../../store/AppContext';
+import { UserProfile } from '../../types/models';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'GoogleLogin'>;
 
 export const GoogleLoginScreen: React.FC<Props> = ({ navigation }) => {
   const { setSessionUser } = useAppContext();
   const [loading, setLoading] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(true);
+
+  const routeAfterAuth = React.useCallback(
+    async (user: UserProfile, isDemo: boolean) => {
+      setSessionUser(user, isDemo);
+
+      if (isDemo) {
+        navigation.replace('Welcome');
+        return;
+      }
+
+      let hasWatch = await tokenStorage.isWatchOwnerSetupDone(user.id);
+      if (!hasWatch) {
+        try {
+          const device = await carebandApi.getMyDevice();
+          if (device?.deviceIdentifier) {
+            hasWatch = true;
+            await tokenStorage.setWatchOwnerSetupDone(user.id);
+          }
+        } catch {
+          // No registered watch found on backend
+        }
+      }
+
+      navigation.replace(hasWatch ? 'OwnerTabs' : 'Welcome');
+    },
+    [navigation, setSessionUser],
+  );
 
   useEffect(() => {
     configureGoogleSignIn();
-  }, []);
+
+    let active = true;
+    const restoreSession = async () => {
+      try {
+        const token = await tokenStorage.getAccessToken();
+        if (!token || token === 'demo-access-token') {
+          return;
+        }
+        const mePayload = (await carebandApi.getMe()) as any;
+        const meUser: UserProfile | null = mePayload?.user || mePayload || null;
+        if (active && meUser?.id) {
+          await routeAfterAuth(meUser, false);
+          return;
+        }
+      } catch (err: any) {
+        const status = err?.response?.status;
+        if (status === 401 || status === 404) {
+          await tokenStorage.clearTokens();
+        }
+      } finally {
+        if (active) {
+          setCheckingSession(false);
+        }
+      }
+    };
+
+    restoreSession();
+    return () => {
+      active = false;
+    };
+  }, [routeAfterAuth]);
 
   const handleGoogleSignIn = async () => {
     setLoading(true);
     try {
       const { user, isDemo } = await signInWithGoogle();
-      setSessionUser(user, isDemo);
-      navigation.replace('Welcome');
+      await routeAfterAuth(user, isDemo);
     } catch (err: any) {
       const errMsg =
         err?.response?.data?.error?.message ||
@@ -53,8 +113,7 @@ export const GoogleLoginScreen: React.FC<Props> = ({ navigation }) => {
             text: 'Use Demo Sign-In',
             onPress: async () => {
               const demoUser = await signInDemoFallback();
-              setSessionUser(demoUser, true);
-              navigation.replace('Welcome');
+              await routeAfterAuth(demoUser, true);
             },
           },
         ],
@@ -63,6 +122,22 @@ export const GoogleLoginScreen: React.FC<Props> = ({ navigation }) => {
       setLoading(false);
     }
   };
+
+  if (checkingSession) {
+    return (
+      <ScreenContainer backgroundColor={colors.white}>
+        <View style={styles.splashWrap}>
+          <CareBandLogo size={72} />
+          <Text style={styles.brandTitle}>CareBand</Text>
+          <ActivityIndicator
+            color={colors.primary}
+            size="large"
+            style={{ marginTop: spacing.lg }}
+          />
+        </View>
+      </ScreenContainer>
+    );
+  }
 
   return (
     <ScreenContainer backgroundColor={colors.white}>
@@ -103,6 +178,11 @@ export const GoogleLoginScreen: React.FC<Props> = ({ navigation }) => {
 };
 
 const styles = StyleSheet.create({
+  splashWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   container: {
     flex: 1,
     justifyContent: 'space-between',
